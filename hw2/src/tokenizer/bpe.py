@@ -210,6 +210,7 @@ class UnicodeBPETokenizer:
 
         # regex pattern that groups preceding whitespace characters with regular characters
         self.compiled_pattern = re.compile(r"(\s+\S*)")
+        #先对text进行正则分块，再对每个小块进行merge
 
     def merge(self, spans: list[list[int]]) -> list[list[int]]:
         bigram_counter = Counter()
