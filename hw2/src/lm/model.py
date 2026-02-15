@@ -48,9 +48,9 @@ class MultiHeadAttention(nn.Module):
             kT: The transpose of the key vector used by multi-head attention (B x H x HD x S)
             v: The value vector used by multi-head attention (B x H x S x HD)
         """
-        q = ...
-        kT = ...
-        v = ...
+        q = self.q_attn(x).view(x.shape[0], x.shape[1], self.n_head, -1).transpose(1, 2)
+        kT = self.k_attn(x).view(x.shape[0], x.shape[1], self.n_head, -1).transpose(1, 2).transpose(2, 3)
+        v = self.v_attn(x).view(x.shape[0], x.shape[1], self.n_head, -1).transpose(1, 2)
 
         return q, kT, v
 
@@ -76,7 +76,7 @@ class MultiHeadAttention(nn.Module):
         """
 
         # compute the attention weights using q and kT
-        qkT =...
+        qkT = torch.matmul(q, kT)
         unmasked_attn_logits = qkT * self.scale_factor
 
         """
@@ -102,7 +102,8 @@ class MultiHeadAttention(nn.Module):
 
         Hint: torch.triu or torch.tril
         """
-        causal_mask = ...
+        causal_mask = torch.tril(torch.ones(qkT.shape[2], qkT.shape[2], dtype=torch.bool))
+        causal_mask = causal_mask.to(qkT.device)
 
         """
         Sometimes, we want to pad the input sequences so that they have the same
@@ -145,7 +146,9 @@ class MultiHeadAttention(nn.Module):
         if attention_mask is None:
             mask = causal_mask
         else:
-            mask = ...
+            attention_mask = attention_mask > 0
+            mask = causal_mask.unsqueeze(0).unsqueeze(0) & attention_mask.unsqueeze(1).unsqueeze(2)
+        mask = mask.to(qkT.device)
 
         """
         Fill unmasked_attn_logits with float_min wherever causal mask has value False.
@@ -153,13 +156,15 @@ class MultiHeadAttention(nn.Module):
         Hint: torch.masked_fill
         """
         float_min = torch.finfo(q.dtype).min
-        attn_logits = ...
-        attn_weights = ...
+        attn_logits = unmasked_attn_logits.masked_fill(~mask, float_min)
+        attn_weights = F.softmax(attn_logits, dim=-1)
         attn_weights = self.dropout(attn_weights)
 
         # scale value by the attention weights.
-        attn = ...
-
+        attn = torch.matmul(attn_weights, v)
+        attn = attn.transpose(1, 2)
+        attn = attn.contiguous().view(attn.shape[0], attn.shape[1], -1)
+        
         return attn
 
     def projection(self, attn: torch.FloatTensor) -> torch.FloatTensor:
@@ -177,8 +182,9 @@ class MultiHeadAttention(nn.Module):
         Returns:
             y: outputs (B x S x D) of the multi-head attention module
         """
-
-        y = ...
+        q, kT, v = self.q_kT_v(x)
+        attn = self.self_attention(q, kT, v, attention_mask)
+        y = self.projection(attn)
         return y
 
 
@@ -208,8 +214,8 @@ class FeedForward(nn.Module):
         self.dropout to the output.
         """
 
-        y = F.gelu(...)
-        z = self.dropout(...)
+        y = F.gelu(self.linear_in(x))
+        z = self.dropout(self.linear_out(y))
         return z
 
 
@@ -249,8 +255,10 @@ class DecoderBlock(nn.Module):
         implementations should pass the tests. See explanations here:
         https://sh-tsang.medium.com/review-pre-ln-transformer-on-layer-normalization-in-the-transformer-architecture-b6c91a89e9ab
         """
-
-        return ...
+        
+        x_mha = self.mha(self.ln_1(x), attention_mask) + x
+        y = self.ff(self.ln_2(x_mha)) + x_mha
+        return y
 
 
 class DecoderLM(nn.Module):
@@ -335,8 +343,14 @@ class DecoderLM(nn.Module):
         """
 
         assert input_ids.shape[1] <= self.n_positions
-        token_embeddings = ...
-        positional_embeddings = ...
+        token_embeddings = self.token_embeddings(input_ids)
+        if attention_mask is not None:
+            positional_embeddings = self.position_embeddings(
+                ((torch.cumsum(attention_mask, dim=1)-1) * attention_mask).long())
+            positional_embeddings = positional_embeddings.to(device=input_ids.device)
+        else:
+            positional_embeddings = self.position_embeddings(torch.arange(input_ids.shape[1])).unsqueeze(0)
+            positional_embeddings = positional_embeddings.to(device=input_ids.device)
         return self.dropout(token_embeddings + positional_embeddings)
 
     def token_logits(self, x: torch.FloatTensor) -> torch.FloatTensor:
@@ -351,7 +365,7 @@ class DecoderLM(nn.Module):
         Hint: Question 2.2.
         """
 
-        logits = ...
+        logits = torch.matmul(x, self.token_embeddings.weight.T)
         return logits
 
     def forward(
@@ -369,14 +383,18 @@ class DecoderLM(nn.Module):
         Returns:
             logits: logits corresponding to the predicted next token likelihoods (B x S x V)
         """
-
-        logits = ...
+        x_middle = self.embed(input_ids, attention_mask)
+        for block in self.blocks:
+            x_middle = block(x_middle, attention_mask)
+        x_middle = self.ln(x_middle)
+        logits = self.token_logits(x_middle)
         return logits
+
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
             torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            if module.bias is not ...:
+            if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
