@@ -1,13 +1,4 @@
 {
     "stdout_visibility": "visible",
-    "tests": [
-        {
-            "score": 5,
-            "status": "passed",
-            "max_score": 5,
-            "name": "test_decode",
-            "output": "",
-            "visibility": "visible"
-        }
-    ]
+    "tests": []
 }

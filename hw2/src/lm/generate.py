@@ -5,6 +5,7 @@ import math
 
 import tiktoken
 import torch
+import torch.nn.functional as F
 from omegaconf import OmegaConf
 from tqdm import trange
 from lm.model import DecoderLM
@@ -27,7 +28,8 @@ def softmax_with_temperature(
 
     # to avoid division by 0
     temperature = max(temperature, 1e-5)
-    return ...
+    logits = torch.softmax(logits/temperature, dim=-1)
+    return logits
 
 
 @torch.inference_mode()
@@ -59,9 +61,46 @@ def generate(
         sequences have equal length. `attention_mask` should be set to 0.0 for
         padding tokens, and 1.0 everywhere else.
     """
-
-    generations = ...
-    perplexity = ...
+    model.eval()
+    generations = []
+    total_loss = 0.0
+    total_token = 0
+    for i in range(0, len(prefixes), batch_size):
+        batch_prefixes = prefixes[i:i+batch_size]
+        # encode
+        input_ids = tokenizer.encode_batch(batch_prefixes)
+        # left-padding 左填充
+        maxlen = max([len(s) for s in input_ids])
+        padded = []
+        for s in input_ids:
+            pad = [tokenizer.eot_token]*(maxlen-len(s))
+            padded.append(pad + s)
+        input_ids = torch.tensor(padded).to(device)
+        # 创造attention mask
+        attention_mask = (input_ids != tokenizer.eot_token).to(float).to(device)
+        # 算loss
+        logits = model(input_ids, attention_mask)
+        shift_logits = logits[:, :-1, :].contiguous()
+        shift_labels = input_ids[:, 1:].contiguous()
+        loss = F.cross_entropy(shift_logits.view(-1, shift_logits.shape[2]), shift_labels.view(-1), 
+                               reduction="sum")
+        total_loss += loss.item()
+        total_token += shift_labels.numel()
+        generated = input_ids
+        # generation loop
+        for t in range(min(max_new_tokens, model.n_positions - input_ids.shape[1])):
+            attention_mask = (generated != tokenizer.eot_token).to(float)
+            logits = model(generated, attention_mask)
+            probs = softmax_with_temperature(logits[:, -1, :], temperature)
+            next_token = torch.multinomial(probs, num_samples=1) # 返回的是索引，也就对应token的id
+            generated = torch.cat([generated, next_token], dim=1)
+        for seq in generated:
+            seq = seq.tolist()
+            while len(seq)>0 and seq[0] == tokenizer.eot_token:
+                seq.pop(0)
+            generations.append(tokenizer.decode(seq))
+    
+    perplexity = torch.exp(torch.tensor(total_loss/total_token)).item()
 
     print(f"Perplexity: {perplexity}")
     return generations
@@ -132,3 +171,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # PPL:464.6741638183594

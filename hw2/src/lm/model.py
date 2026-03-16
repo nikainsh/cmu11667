@@ -349,7 +349,8 @@ class DecoderLM(nn.Module):
                 ((torch.cumsum(attention_mask, dim=1)-1) * attention_mask).long())
             positional_embeddings = positional_embeddings.to(device=input_ids.device)
         else:
-            positional_embeddings = self.position_embeddings(torch.arange(input_ids.shape[1])).unsqueeze(0)
+            positional_embeddings = self.position_embeddings(torch.arange(input_ids.shape[1],
+                                                            device=input_ids.device)).unsqueeze(0)
             positional_embeddings = positional_embeddings.to(device=input_ids.device)
         return self.dropout(token_embeddings + positional_embeddings)
 
